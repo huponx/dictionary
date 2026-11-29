@@ -417,3 +417,7 @@ Commands use the [GitHub CLI](https://cli.github.com) (`gh auth login` first, wi
     # after the release of gatekeeper, as a signed-in user with the permission:
     curl -s -b cookies.txt "https://api.example.com/api/dictionary/words/hello?dictionary=english"
     ```
+
+## Metrics
+
+`METRICS_ADDR` (default `:9100`, empty turns it off) serves `/metrics` for Prometheus: `grpc_server_*` and `grpc_client_*` (towards identity); dictionary-worker has its own `METRICS_ADDR` with `dictionary_tasks_total{type,result}` and `dictionary_task_duration_seconds{type}`. The chart sets `application.metrics.enabled: true`, so Grafana Alloy scrapes the pods and ships the series to Grafana Cloud; the alerts and dashboards are in mm-ansible `monitoring/` (the generic `platform` ones cover this service; `monitoring/dashboards/dictionary-worker.json` has the task panels). Contract and naming rule: `gocommon/README.md`, "metrics".

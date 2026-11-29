@@ -85,6 +85,8 @@ func (c Storage) Hosts() []string {
 type Worker struct {
 	config.Log
 	config.Postgres
+	// METRICS_ADDR serves /metrics for Prometheus (the worker has its own, apart from the API). Empty: no metrics.
+	config.Metrics
 	Storage
 
 	// HealthAddr is where /healthz and /readyz listen (the probes of Kubernetes).
@@ -101,6 +103,8 @@ func (c Worker) Validate() error { return c.Storage.validate() }
 type Dictionary struct {
 	config.Log
 	config.Postgres
+	// METRICS_ADDR serves /metrics for Prometheus (the shared gocommon metrics). Empty: no metrics.
+	config.Metrics
 	// GRPCTLS: the certificate dictionary serves gRPC with and the CA it trusts when it dials identity securely.
 	config.GRPCTLS
 	Storage

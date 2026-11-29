@@ -5,6 +5,9 @@
 # /readyz for the probes), no gRPC and no Service: nobody calls it, it reads the job queue in Postgres. It needs no
 # identity (issuer, JWKS, client secret). Without a worker the export jobs of the API stay `queued`.
 application:
+  # Grafana Alloy scrapes /metrics of METRICS_ADDR (:9100); alerts and dashboards live in mm-ansible monitoring/.
+  metrics:
+    enabled: true
   deployment:
     # The image runs as the distroless `nonroot` user (65532).
     podSecurityContext:
