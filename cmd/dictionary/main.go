@@ -25,6 +25,7 @@ import (
 	"github.com/huponx/gocommon/grpcserver"
 	"github.com/huponx/gocommon/jwtx"
 	"github.com/huponx/gocommon/logging"
+	gometrics "github.com/huponx/gocommon/metrics"
 	"github.com/huponx/gocommon/permsync"
 	"github.com/huponx/gocommon/tlsconfig"
 	"github.com/huponx/gocommon/tokenexchange"
@@ -47,6 +48,10 @@ func main() {
 		panic(err)
 	}
 	defer logging.Sync(log)
+
+	reg := gometrics.NewRegistry()
+	rpc := gometrics.NewRPC(reg)
+	defer gometrics.Serve(cfg.MetricsAddr, reg, log)()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -90,6 +95,7 @@ func main() {
 
 	grpcOpts := []grpcserver.Option{
 		grpcserver.WithLogger(log),
+		grpcserver.WithMetrics(rpc),
 		grpcserver.WithReflection(cfg.IsLocal()),
 		grpcserver.WithJWTAuth(verifier),
 		grpcserver.WithMethodPermissions(service.Permissions),
@@ -137,7 +143,7 @@ func main() {
 			log.Fatal("token exchange", zap.Error(err))
 		}
 		conn, err := grpcclient.Dial(ctx, cfg.IdentityAddr, append(identityTLS(cfg),
-			grpcclient.WithLogger(log), grpcclient.WithInsecure(cfg.IdentityInsecure),
+			grpcclient.WithLogger(log), grpcclient.WithMetrics(rpc), grpcclient.WithInsecure(cfg.IdentityInsecure),
 			grpcclient.WithTokenExchange(exch, cfg.IdentityAudience))...)
 		if err != nil {
 			log.Fatal("identity client", zap.Error(err))
@@ -145,7 +151,7 @@ func main() {
 		defer conn.Close()
 		// the permissions of this service: identity, called as the service itself
 		regConn, err := grpcclient.Dial(ctx, cfg.IdentityAddr, append(identityTLS(cfg),
-			grpcclient.WithLogger(log), grpcclient.WithInsecure(cfg.IdentityInsecure),
+			grpcclient.WithLogger(log), grpcclient.WithMetrics(rpc), grpcclient.WithInsecure(cfg.IdentityInsecure),
 			grpcclient.WithServiceToken(exch, cfg.IdentityAudience))...)
 		if err != nil {
 			log.Fatal("identity client", zap.Error(err))

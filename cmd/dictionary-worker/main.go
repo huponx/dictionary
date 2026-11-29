@@ -14,11 +14,13 @@ import (
 	"github.com/huponx/dictionary/internal/catalog"
 	"github.com/huponx/dictionary/internal/cleanup"
 	"github.com/huponx/dictionary/internal/filestore"
+	"github.com/huponx/dictionary/internal/metrics"
 	"github.com/huponx/dictionary/internal/service"
 	"github.com/huponx/dictionary/internal/store"
 	"github.com/huponx/gocommon/config"
 	"github.com/huponx/gocommon/healthz"
 	"github.com/huponx/gocommon/logging"
+	gometrics "github.com/huponx/gocommon/metrics"
 	"github.com/huponx/gocommon/tasks"
 	"github.com/huponx/gocommon/worker"
 	"go.uber.org/zap"
@@ -34,6 +36,9 @@ func main() {
 		panic(err)
 	}
 	defer logging.Sync(log)
+
+	reg := gometrics.NewRegistry(metrics.Collectors()...)
+	defer gometrics.Serve(cfg.MetricsAddr, reg, log)()
 
 	ctx, stop := worker.Signals()
 	defer stop()
@@ -91,7 +96,7 @@ func main() {
 	// what an administrator asks for through the API (RunCleanup) runs here, within seconds
 	go func() {
 		defer loops.Done()
-		tasks.Run(wctx, st.Tasks(), log, map[string]tasks.Handler{service.TaskCleanup: cleaner.Task})
+		tasks.Run(wctx, st.Tasks(), log, map[string]tasks.Handler{service.TaskCleanup: metrics.Task(service.TaskCleanup, cleaner.Task)})
 	}()
 
 	h := worker.NewHealth(cfg.HealthAddr, healthz.Check{Name: "postgres", Fn: st.Ping})
