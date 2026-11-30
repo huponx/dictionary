@@ -5,7 +5,7 @@
 # issues for the audience `dictionary` (token exchange of gatekeeper), so it needs the issuer and the JWKS URL of
 # identity: set them in the Application values of mm-deploy.
 application:
-  # Grafana Alloy scrapes /metrics of METRICS_ADDR (:9100); alerts and dashboards live in mm-ansible monitoring/.
+  # Grafana Alloy scrapes /metrics of METRICS_ADDR (:9100); alerts and dashboards live in the mm-monitoring repository.
   metrics:
     enabled: true
   deployment:
