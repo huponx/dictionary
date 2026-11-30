@@ -58,6 +58,18 @@ type Cleaner struct {
 // cleanupBatch is the number of rows one DELETE removes.
 const cleanupBatch = 500
 
+// forceFileAge is the youngest a file may be for a forced cleanup to delete it: an upload that no word holds yet may
+// be on its way to one (the editor saves the card after the file), so the age of the files is lowered to this, not to 0.
+const forceFileAge = time.Hour
+
+// fileAge is the age the files must have to be deleted: the configured one, or at most forceFileAge when forced.
+func fileAge(configured time.Duration, force bool) time.Duration {
+	if force && configured > forceFileAge {
+		return forceFileAge
+	}
+	return configured
+}
+
 // retention is how long a word that left the list is kept: the system setting of the administrators, or the
 // default of the configuration (DICTIONARY_EXPORTED_RETENTION) when the settings cannot be read or hold none.
 func retention(ctx context.Context, st *store.Store, cfg Config, log *zap.Logger) time.Duration {
@@ -121,8 +133,14 @@ func (c *Cleaner) Run(ctx context.Context) {
 
 // Task is the handler of the cleanup an administrator asks for (service.TaskCleanup): one pass with the file sweep, no
 // counter check (it has no cursor). Stopping before the pass is done is a failure; what it deleted is kept.
-func (c *Cleaner) Task(ctx context.Context) (any, error) {
-	res := c.Once(ctx, nil, true)
+func (c *Cleaner) Task(ctx context.Context) (any, error) { return c.task(ctx, false) }
+
+// TaskForce is the handler of the forced cleanup (service.TaskCleanupForce): the same pass, without waiting for the
+// retention (see once).
+func (c *Cleaner) TaskForce(ctx context.Context) (any, error) { return c.task(ctx, true) }
+
+func (c *Cleaner) task(ctx context.Context, force bool) (any, error) {
+	res := c.once(ctx, nil, true, force)
 	out := service.CleanupResult{Words: res.Words, Images: res.Images, Audio: res.Audio, OrphanImages: res.OrphanImages, OrphanAudio: res.OrphanAudio}
 	if err := ctx.Err(); err != nil {
 		return out, errors.New("the worker stopped before the cleanup was done")
@@ -135,9 +153,20 @@ func (c *Cleaner) Task(ctx context.Context) (any, error) {
 // delete the files and export parts that have no row too. reconcileAfter is the cursor of the counter check; nil
 // skips the check (a pass asked for by an administrator has no cursor).
 func (c *Cleaner) Once(ctx context.Context, reconcileAfter *string, sweep bool) Result {
+	return c.once(ctx, reconcileAfter, sweep, false)
+}
+
+// once is Once; force does not wait for the retention: the words that left the list are deleted however recently,
+// and the files need only be forceFileAge old (the unused ones and the orphans). What has its own limit stays: the
+// grace of a deleted account (PurgeGrace), the log of the reviews, and the expiry of the export jobs and deck links.
+func (c *Cleaner) once(ctx context.Context, reconcileAfter *string, sweep, force bool) Result {
 	st, svc, files, audio, cfg, log := c.Store, c.Service, c.Files, c.Audio, c.Config, c.Log
 	var res Result
 	keep := retention(ctx, st, cfg, log)
+	if force {
+		keep = 0
+	}
+	unusedAge, orphanAge := fileAge(cfg.UnusedFileAge, force), fileAge(cfg.OrphanFileAge, force)
 	for {
 		n, err := st.DeleteRemovedBefore(ctx, time.Now().Add(-keep), cleanupBatch)
 		if err != nil {
@@ -150,7 +179,7 @@ func (c *Cleaner) Once(ctx context.Context, reconcileAfter *string, sweep bool) 
 		}
 	}
 	if res.Words > 0 {
-		log.Info("exported words deleted", zap.Int64("count", res.Words))
+		log.Info("exported words deleted", zap.Int64("count", res.Words), zap.Bool("force", force))
 	}
 	c.PurgeDeleted(ctx)
 	cleanReviewLog(ctx, st, log)
@@ -158,16 +187,16 @@ func (c *Cleaner) Once(ctx context.Context, reconcileAfter *string, sweep bool) 
 		*reconcileAfter = reconcileCounters(ctx, st, *reconcileAfter, log)
 	}
 	if files != nil {
-		res.Images = cleanImages(ctx, st, files, cfg.UnusedFileAge, log)
-		res.Audio = cleanAudio(ctx, st, audio, cfg.UnusedFileAge, log)
+		res.Images = cleanImages(ctx, st, files, unusedAge, log)
+		res.Audio = cleanAudio(ctx, st, audio, unusedAge, log)
 		if sweep {
-			res.OrphanImages = sweepOrphanFiles(ctx, "image", files, st.ExistingImageIDs, cfg.OrphanFileAge, log)
-			res.OrphanAudio = sweepOrphanFiles(ctx, "audio", audio, st.ExistingAudioIDs, cfg.OrphanFileAge, log)
+			res.OrphanImages = sweepOrphanFiles(ctx, "image", files, st.ExistingImageIDs, orphanAge, log)
+			res.OrphanAudio = sweepOrphanFiles(ctx, "audio", audio, st.ExistingAudioIDs, orphanAge, log)
 		}
 	}
 	if sweep {
 		// the parts of the export jobs: a file written by a worker that died before it recorded the part
-		if n, err := svc.SweepExportFiles(ctx, cfg.OrphanFileAge, cleanupBatch); err != nil {
+		if n, err := svc.SweepExportFiles(ctx, orphanAge, cleanupBatch); err != nil {
 			log.Warn("sweep export files", zap.Error(err))
 		} else if n > 0 {
 			log.Info("orphan export files deleted", zap.Int("count", n))

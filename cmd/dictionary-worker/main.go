@@ -96,7 +96,10 @@ func main() {
 	// what an administrator asks for through the API (RunCleanup) runs here, within seconds
 	go func() {
 		defer loops.Done()
-		tasks.Run(wctx, st.Tasks(), log, map[string]tasks.Handler{service.TaskCleanup: metrics.Task(service.TaskCleanup, cleaner.Task)})
+		tasks.Run(wctx, st.Tasks(), log, map[string]tasks.Handler{
+			service.TaskCleanup:      metrics.Task(service.TaskCleanup, cleaner.Task),
+			service.TaskCleanupForce: metrics.Task(service.TaskCleanupForce, cleaner.TaskForce),
+		})
 	}()
 
 	h := worker.NewHealth(cfg.HealthAddr, healthz.Check{Name: "postgres", Fn: st.Ping})

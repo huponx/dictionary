@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/huponx/dictionary/internal/store"
 	"github.com/huponx/gocommon/tasks"
@@ -32,5 +33,35 @@ func TestRunCleanupReturnsAtOnceWithTheRequest(t *testing.T) {
 	}
 	if x := g.Run; x.Status != "done" || x.Words != 3 || x.Images != 2 || x.Audio != 1 || x.OrphanImages != 4 || x.OrphanAudio != 5 {
 		t.Fatalf("status: %+v", x)
+	}
+}
+
+func TestRunCleanupForceIsItsOwnKindAndOnlyOneRunsAtOnce(t *testing.T) {
+	st := newFakeStore()
+	s := newService(st, &fakeDecks{})
+	r, err := s.RunCleanup(userCtx(), &dictionaryv1.RunCleanupRequest{Force: true})
+	if err != nil || r.Run.Status != "pending" || !r.Run.Force {
+		t.Fatalf("forced request: %+v, %v", r, err)
+	}
+	if _, ok := st.tasks[TaskCleanupForce]; !ok {
+		t.Fatalf("the forced cleanup is not its own kind: %+v", st.tasks)
+	}
+	// a plain request while the forced one is pending changes nothing and says it is the forced one
+	r2, err := s.RunCleanup(userCtx(), &dictionaryv1.RunCleanupRequest{})
+	if err != nil || r2.Run.Status != "pending" || !r2.Run.Force {
+		t.Fatalf("plain request while forced is pending: %+v, %v", r2, err)
+	}
+	if _, ok := st.tasks[TaskCleanup]; ok {
+		t.Fatal("a second cleanup was requested while one is pending")
+	}
+	// done: the next request may be plain, and the status is the newest of the two kinds
+	st.tasks[TaskCleanupForce] = store.Task{Kind: TaskCleanupForce, Status: tasks.Done, RequestedAt: time.Unix(900, 0)}
+	r3, err := s.RunCleanup(userCtx(), &dictionaryv1.RunCleanupRequest{})
+	if err != nil || r3.Run.Status != "pending" || r3.Run.Force {
+		t.Fatalf("plain request after the forced one: %+v, %v", r3, err)
+	}
+	g, err := s.GetCleanupStatus(userCtx(), &dictionaryv1.GetCleanupStatusRequest{})
+	if err != nil || g.Run.Force || g.Run.RequestedAt != 1000 {
+		t.Fatalf("status is not the newest request: %+v, %v", g, err)
 	}
 }
