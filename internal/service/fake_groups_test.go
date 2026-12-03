@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"reflect"
+	"sync"
 	"time"
 
 	"github.com/huponx/dictionary/internal/srs"
@@ -18,6 +20,8 @@ func (f *fakeStore) in(group string) *fakeStore {
 	if group == "" || group == "en" {
 		return f
 	}
+	groupsMu.Lock()
+	defer groupsMu.Unlock()
 	if f.groups == nil {
 		f.groups = map[string]*fakeStore{}
 	}
@@ -27,9 +31,29 @@ func (f *fakeStore) in(group string) *fakeStore {
 		g.clock = f.clock
 		f.groups[group] = g
 	}
-	g.cats, g.settings, g.images, g.audio = f.cats, f.settings, f.images, f.audio
+	// The group shares the categories, settings, images and audio of the user. They are set when they differ only: the
+	// reads of one request run in goroutines (the queue and the counts of the review), and a write of the same value
+	// from each of them is still a data race.
+	if !samePtr(g.cats, f.cats) {
+		g.cats = f.cats
+	}
+	if !samePtr(g.settings, f.settings) {
+		g.settings = f.settings
+	}
+	if !samePtr(g.images, f.images) {
+		g.images = f.images
+	}
+	if !samePtr(g.audio, f.audio) {
+		g.audio = f.audio
+	}
 	return g
 }
+
+// groupsMu guards the map of the groups of every fake (one request asks for the fake of its group from several goroutines).
+var groupsMu sync.Mutex
+
+// samePtr reports whether two maps or slices are the same one.
+func samePtr(a, b any) bool { return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer() }
 
 func (f *fakeStore) SaveWord(ctx context.Context, user string, w store.SavedWord, max int, contentQuota int64, categoryIDs []string) (int, error) {
 	return f.in(w.Group).saveWord(ctx, user, w, max, contentQuota, categoryIDs)
