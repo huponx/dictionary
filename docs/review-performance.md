@@ -5,7 +5,7 @@ This document records the measurements behind the FSRS change of the review (mig
 benchmark and the `EXPLAIN (ANALYZE, BUFFERS)` of every review query on a user with 1,000,000 words. Each part says how to
 reproduce it, what came out, and what the measurement does **not** show.
 
-Environment: PostgreSQL 16 (`postgres:16-alpine`, container `db-migration-postgres-1`, database `app`) on a laptop
+Environment: PostgreSQL 16 (`postgres:16-alpine`, container `t-projects-postgres-1`, database `app`) on a laptop
 (Apple M1 Pro), default configuration, one user in the tables. Numbers are from one run each, not averages.
 
 ## 1. Optimizer benchmark
@@ -72,7 +72,7 @@ PSQL="psql postgres://user:pass@host/db" ./run.sh   # another database, migrated
 | `seed.sql` | creates the user `00000000-0000-0000-0000-0000000000aa` and its data (below), then `ANALYZE`; safe to run again |
 | `explain-review.sql` | the review queries with literal values, each under `EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF)`; the expected plan is written above each query |
 | `cleanup.sql` | deletes the user; words, review state, log and category cascade |
-| `run.sh` | the three steps; the default target is the `db-migration-postgres-1` container of `make up` |
+| `run.sh` | the three steps; the default target is the `t-projects-postgres-1` container of `make up` |
 
 `run.sh` needs the schema up to V27. If the database was not migrated by Flyway, apply
 `db-migration/migrations/sql/V27__dictionary_review_fsrs.sql` first.
