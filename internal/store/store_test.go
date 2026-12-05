@@ -9,10 +9,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	idc "github.com/huponx/gocommon/identityclient"
 )
 
 // These tests need the schema of db-migration (V15, V20, V21, V22 to V25). Set DICTIONARY_TEST_POSTGRES_URL, for example
-// postgres://postgres:postgres@localhost:5432/app?sslmode=disable (the database of `make db` at the repo root).
+// postgres://postgres:postgres@localhost:5432/dictionary?sslmode=disable (the database of `make db` at the repo root).
 // testQuota is a content quota no test reaches by accident.
 const testQuota int64 = 1 << 30
 
@@ -29,11 +30,17 @@ func testStore(t *testing.T) (*Store, string) {
 	}
 	t.Cleanup(s.Close)
 	id := uuid.NewString()
-	if _, err := s.pool.Exec(ctx, `INSERT INTO identity_users (id, email) VALUES ($1, $2)`, id, id+"@dictionary.test"); err != nil {
-		t.Fatalf("create test user: %v", err)
-	}
-	// the foreign key cascades: deleting the user removes its words
-	t.Cleanup(func() { _, _ = s.pool.Exec(context.Background(), `DELETE FROM identity_users WHERE id = $1`, id) })
+	users := idc.NewFake()
+	users.Set(idc.User{ID: id, Email: id + "@dictionary.test"})
+	s.WithUsers(users)
+	// no foreign key any more: the rows of the test user are purged by the batches of the purge
+	t.Cleanup(func() {
+		for i := 0; i < 100000; i++ {
+			if _, _, clean, busy, err := s.PurgeStep(context.Background(), id, 1000); err != nil || (clean && !busy) {
+				return
+			}
+		}
+	})
 	return s, id
 }
 
@@ -186,8 +193,8 @@ func TestExportKeepsWordsInTheList(t *testing.T) {
 func TestRemoveExported(t *testing.T) {
 	ctx := context.Background()
 	s, user := testStore(t)
-	other, otherUser := testStore(t)
-	_ = other
+	_, otherUser := testStore(t)
+	s.users.(*idc.Fake).Set(idc.User{ID: otherUser})
 	for _, w := range []string{"a", "b", "c"} {
 		if _, err := s.SaveWord(ctx, user, SavedWord{Group: "en", Word: w}, 10, testQuota, nil); err != nil {
 			t.Fatal(err)

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	idc "github.com/huponx/gocommon/identityclient"
 )
 
 // userTables are the tables with a user_id that the purge must empty.
@@ -60,9 +61,10 @@ func seedUser(t *testing.T, s *Store, user string, words int) {
 
 func softDelete(t *testing.T, s *Store, user string) {
 	t.Helper()
-	if _, err := s.pool.Exec(context.Background(), `UPDATE identity_users SET deleted_at = now(), disabled = true WHERE id = $1`, user); err != nil {
-		t.Fatal(err)
-	}
+	users := s.users.(*idc.Fake)
+	u, _, _ := idc.One(context.Background(), users, user)
+	u.Deleted, u.Disabled = true, true
+	users.Set(u)
 }
 
 // purgeAll runs PurgeStep until the user is clean, checking that no call deletes more than one batch.
@@ -97,11 +99,7 @@ func TestPurgeDeletedUser(t *testing.T) {
 	const words, batch = 20000, 100
 	seedUser(t, s, user, words)
 
-	// a live user is never purged
-	if _, _, _, _, err := s.PurgeStep(ctx, user, batch); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("purge of a live user: %v", err)
-	}
-	// and a deleted one saves nothing
+	// a deleted one saves nothing
 	softDelete(t, s, user)
 	if _, err := s.SaveWord(ctx, user, SavedWord{Group: "en", Word: "late"}, 1<<30, testQuota, nil); !errors.Is(err, ErrUnknownUser) {
 		t.Fatalf("save by a deleted user: %v", err)
@@ -120,57 +118,19 @@ func TestPurgeDeletedUser(t *testing.T) {
 		}
 	}
 
-	// the row stays until the grace period is over, whatever the data
-	if err := s.MarkPurged(ctx, user); err != nil {
+	// nothing is left, so the purge is complete (identity may be told); a row written afterwards reopens it
+	if ok, err := s.PurgeComplete(ctx, user); err != nil || !ok {
+		t.Fatalf("complete after the purge: %v %v", ok, err)
+	}
+	if _, err := s.pool.Exec(ctx, `INSERT INTO dictionary_review_bonus (user_id, expires_at) VALUES ($1, now() + interval '1 day')`, user); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := s.FinishUserDelete(ctx, user, time.Hour); err != nil || ok {
-		t.Fatalf("finish inside the grace period: %v %v", ok, err)
+	if ok, err := s.PurgeComplete(ctx, user); err != nil || ok {
+		t.Fatalf("complete with a row written after the purge: %v %v", ok, err)
 	}
-	if got, err := s.DeletedUsers(ctx, time.Hour, 10); err != nil || len(got) != 0 {
-		t.Errorf("a user waiting for the grace period is listed: %v %v", got, err)
-	}
-	if ok, err := s.FinishUserDelete(ctx, user, 0); err != nil || !ok {
-		t.Fatalf("finish after the grace period: %v %v", ok, err)
-	}
-	var n int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM identity_users WHERE id = $1`, user).Scan(&n); err != nil || n != 0 {
-		t.Fatalf("user row: %d %v", n, err)
-	}
-}
-
-func TestFinishUserDeleteWithLateRows(t *testing.T) {
-	ctx := context.Background()
-	s, user := testStore(t)
-	softDelete(t, s, user)
-	purgeAll(t, s, user, 100)
-	if err := s.MarkPurged(ctx, user); err != nil {
-		t.Fatal(err)
-	}
-	// a row written after the purge (a request that still held a token): the user row must stay, the purge run again
-	if _, err := s.pool.Exec(ctx, `INSERT INTO dictionary_categories (user_id, name) VALUES ($1, 'late')`, user); err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := s.FinishUserDelete(ctx, user, 0); err != nil || ok {
-		t.Fatalf("finish with a late row: %v %v", ok, err)
-	}
-	got, err := s.DeletedUsers(ctx, time.Hour, 1000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, u := range got {
-		found = found || (u.ID == user && !u.Purged)
-	}
-	if !found {
-		t.Fatal("the user is not up for a new purge")
-	}
-	purgeAll(t, s, user, 100)
-	if err := s.MarkPurged(ctx, user); err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := s.FinishUserDelete(ctx, user, 0); err != nil || !ok {
-		t.Fatalf("finish: %v %v", ok, err)
+	purgeAll(t, s, user, batch)
+	if ok, err := s.PurgeComplete(ctx, user); err != nil || !ok {
+		t.Fatalf("complete after the second purge: %v %v", ok, err)
 	}
 }
 

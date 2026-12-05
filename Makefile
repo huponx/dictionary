@@ -3,7 +3,7 @@ BIN ?= bin
 IMAGE_TAG  ?= dev
 IMAGE_REPO ?= ghcr.io/huponx
 # database of `make db` at the repo root; the store tests need it migrated (V15, V20 and V21)
-TEST_DB ?= postgres://postgres:postgres@localhost:5432/app?sslmode=disable
+TEST_DB ?= postgres://postgres:postgres@localhost:5432/dictionary?sslmode=disable
 
 .PHONY: help tidy upgrade outdated test test-store test-live vet build run run-worker docker docker-worker clean
 

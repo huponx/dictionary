@@ -3,12 +3,15 @@
 --   words 1..1000000   w<g>, created g seconds ago (so w1 is the newest)
 --   600001..800000     exported and out of the list (removed_at): 200,000
 --   500001..600000     exported, still in the list (remove after export is off): 100,000
---   1..900100          have a category (90%, categorized = true); 900101..1000000 have none Safe to run again: it deletes the seed user first.
+--   1..900100          have a category (90%, categorized = true); 900101..1000000 have none Safe to run again: it deletes the data of the seed user first.
 \set ON_ERROR_STOP on
 \set u '''00000000-0000-0000-0000-0000000000aa'''
 
-DELETE FROM identity_users WHERE id = :u;
-INSERT INTO identity_users (id, email) VALUES (:u, 'review-seed@dictionary.test');
+-- the dictionary owns no user table: the user id is only a uuid
+DELETE FROM dictionary_saved_words WHERE user_id = :u;
+DELETE FROM dictionary_categories WHERE user_id = :u;
+DELETE FROM dictionary_review_log WHERE user_id = :u;
+DELETE FROM dictionary_user_stats WHERE user_id = :u;
 
 INSERT INTO dictionary_saved_words (user_id, word, content, created_at, review_started, exported_at, removed_at, categorized)
 SELECT :u, 'w'||g, 'x', now() - (g||' seconds')::interval, g <= 200000,

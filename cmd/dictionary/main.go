@@ -25,6 +25,7 @@ import (
 	"github.com/huponx/gocommon/config"
 	"github.com/huponx/gocommon/grpcclient"
 	"github.com/huponx/gocommon/grpcserver"
+	gcidentity "github.com/huponx/gocommon/identityclient"
 	"github.com/huponx/gocommon/jwtx"
 	"github.com/huponx/gocommon/logging"
 	gometrics "github.com/huponx/gocommon/metrics"
@@ -166,7 +167,7 @@ func main() {
 			log.Fatal("identity client", zap.Error(err))
 		}
 		defer conn.Close()
-		// the permissions of this service: identity, called as the service itself
+		// the live check of a user (role user_directory): identity, called as the service itself
 		regConn, err := grpcclient.Dial(ctx, cfg.IdentityAddr, append(identityTLS(cfg),
 			grpcclient.WithLogger(log), grpcclient.WithMetrics(rpc), grpcclient.WithInsecure(cfg.IdentityInsecure),
 			grpcclient.WithServiceToken(exch, cfg.IdentityAudience))...)
@@ -175,6 +176,7 @@ func main() {
 		}
 		defer regConn.Close()
 		registrar = identityv1.NewIdentityServiceClient(regConn)
+		st.WithUsers(gcidentity.New(regConn, 30*time.Second))
 		svc.WithPrefs(identityclient.New(conn))
 		svc.WithScheduleCache(scheduleCacheTTL, scheduleCacheUsers)
 	} else {
