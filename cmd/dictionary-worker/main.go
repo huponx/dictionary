@@ -18,10 +18,14 @@ import (
 	"github.com/huponx/dictionary/internal/service"
 	"github.com/huponx/dictionary/internal/store"
 	"github.com/huponx/gocommon/config"
+	"github.com/huponx/gocommon/grpcclient"
 	"github.com/huponx/gocommon/healthz"
+	"github.com/huponx/gocommon/identityclient"
 	"github.com/huponx/gocommon/logging"
 	gometrics "github.com/huponx/gocommon/metrics"
 	"github.com/huponx/gocommon/tasks"
+	"github.com/huponx/gocommon/tlsconfig"
+	"github.com/huponx/gocommon/tokenexchange"
 	"github.com/huponx/gocommon/worker"
 	"go.uber.org/zap"
 )
@@ -78,15 +82,42 @@ func main() {
 		svc.WithExports(exports)
 	}
 
+	// identity: the deleted accounts to purge, and the live check of a user
+	var purger identityclient.Purger
+	if cfg.IdentityAddr != "" {
+		tokenClient, err := tlsconfig.HTTPClientForURL(cfg.TokenURL, cfg.ClientTLS(), 5*time.Second)
+		if err != nil {
+			log.Fatal("token endpoint tls", zap.Error(err))
+		}
+		exch, err := tokenexchange.New(tokenexchange.Config{TokenURL: cfg.TokenURL, ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret, HTTPClient: tokenClient})
+		if err != nil {
+			log.Fatal("token exchange", zap.Error(err))
+		}
+		opts := []grpcclient.Option{grpcclient.WithLogger(log), grpcclient.WithInsecure(cfg.IdentityInsecure),
+			grpcclient.WithServiceToken(exch, cfg.IdentityAudience)}
+		if !cfg.IdentityInsecure {
+			opts = append(opts, grpcclient.WithTLSFiles(cfg.ClientTLS()))
+		}
+		conn, err := grpcclient.Dial(ctx, cfg.IdentityAddr, opts...)
+		if err != nil {
+			log.Fatal("identity client", zap.Error(err))
+		}
+		defer conn.Close()
+		st.WithUsers(identityclient.New(conn, 30*time.Second))
+		purger = identityclient.NewPurgeClient(conn)
+	} else {
+		log.Warn("DICTIONARY_IDENTITY_ADDR is not set: the data of deleted accounts is not purged")
+	}
+
 	// the jobs log through the logger of their context
 	wctx := logging.WithCtx(ctx, log)
 	var loops sync.WaitGroup
 	loops.Add(3)
 	go func() { defer loops.Done(); svc.RunExportWorker(wctx) }()
 	cleaner := &cleanup.Cleaner{
-		Store: st, Service: svc, Files: files, Audio: audio, Exports: exports, Log: log,
+		Store: st, Service: svc, Files: files, Audio: audio, Exports: exports, Log: log, Purger: purger,
 		Config: cleanup.Config{
-			Interval: cfg.CleanupInterval, UnusedFileAge: cfg.UnusedFileAge, OrphanSweepEvery: cfg.OrphanSweepEvery, OrphanFileAge: cfg.OrphanFileAge, PurgeGrace: cfg.PurgeGrace,
+			Interval: cfg.CleanupInterval, UnusedFileAge: cfg.UnusedFileAge, OrphanSweepEvery: cfg.OrphanSweepEvery, OrphanFileAge: cfg.OrphanFileAge,
 			Retention: cfg.ExportedRetention, MaxSavedWords: cfg.MaxSavedWords,
 			ExportMaxBytes: cfg.ExportMaxBytes, ExportPartMaxBytes: cfg.ExportPartMaxBytes,
 			ExportMaxBytesCeiling: cfg.ExportMaxBytesCeiling, ExportPartMaxBytesCeiling: cfg.ExportPartMaxBytesCeiling,

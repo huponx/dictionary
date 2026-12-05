@@ -6,7 +6,7 @@
 # KEEP=1 keeps the seed afterwards. ONLY=list or ONLY=review runs one of the two files.
 set -e
 cd "$(dirname "$0")"
-PSQL=${PSQL:-docker exec -i t-projects-postgres-1 psql -U postgres -d app}
+PSQL=${PSQL:-docker exec -i t-projects-postgres-1 psql -U postgres -d dictionary}
 $PSQL -q < seed.sql
 [ "$ONLY" = list ] || $PSQL < explain-review.sql
 [ "$ONLY" = review ] || $PSQL < explain-list.sql

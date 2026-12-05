@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/huponx/dictionary/internal/filestore"
 	"github.com/huponx/dictionary/internal/store"
+	"github.com/huponx/gocommon/identityclient"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.uber.org/zap"
 )
@@ -34,9 +35,6 @@ func TestPurgeDeleted(t *testing.T) {
 
 	user, other := uuid.NewString(), uuid.NewString()
 	for _, u := range []string{user, other} {
-		if _, err := pool.Exec(ctx, `INSERT INTO identity_users (id, email) VALUES ($1, $2)`, u, u+"@dictionary.test"); err != nil {
-			t.Fatal(err)
-		}
 		if _, err := pool.Exec(ctx, `INSERT INTO dictionary_saved_words (user_id, grp, word) SELECT $1, 'en', 'w' || g FROM generate_series(1, 7) g`, u); err != nil {
 			t.Fatal(err)
 		}
@@ -44,7 +42,8 @@ func TestPurgeDeleted(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	defer pool.Exec(context.Background(), `DELETE FROM identity_users WHERE id = ANY($1)`, []string{user, other}) //nolint:errcheck
+	defer pool.Exec(context.Background(), `DELETE FROM dictionary_saved_words WHERE user_id = ANY($1)`, []string{user, other})  //nolint:errcheck
+	defer pool.Exec(context.Background(), `DELETE FROM dictionary_review_bonus WHERE user_id = ANY($1)`, []string{user, other}) //nolint:errcheck
 
 	root := t.TempDir()
 	stores := map[string]*filestore.Store{}
@@ -56,19 +55,18 @@ func TestPurgeDeleted(t *testing.T) {
 			}
 		}
 	}
-	if _, err := pool.Exec(ctx, `UPDATE identity_users SET deleted_at = now() - interval '1 minute', disabled = true WHERE id = $1`, user); err != nil {
-		t.Fatal(err)
-	}
+	purger := identityclient.NewFakePurger()
+	purger.Delete(user, time.Now().Add(-time.Minute))
 
 	c := &Cleaner{Store: st, Files: stores["images"], Audio: stores["audio"], Exports: stores["exports"], Log: zap.NewNop(),
-		Config: Config{PurgeGrace: time.Hour, PurgeBatch: 2}}
+		Purger: purger, Config: Config{PurgeBatch: 2}}
 	count := func(q, id string) (n int) {
 		if err := pool.QueryRow(ctx, q, id).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
 	}
-	// the data goes at once, the row stays during the grace period
+	// the data goes at once and identity is told
 	c.PurgeDeleted(ctx)
 	if n := count(`SELECT count(*) FROM dictionary_saved_words WHERE user_id = $1`, user); n != 0 {
 		t.Errorf("%d words left", n)
@@ -84,20 +82,71 @@ func TestPurgeDeleted(t *testing.T) {
 			t.Errorf("%s: files of another user: %v", k, err)
 		}
 	}
-	if n := count(`SELECT count(*) FROM identity_users WHERE id = $1`, user); n != 1 {
-		t.Fatal("the row went before the grace period")
+	if !purger.Marked("dictionary", user) {
+		t.Fatal("identity was not told the data is purged")
+	}
+	if !purger.Finished(user) {
+		t.Error("FinishDelete was not asked after the mark")
 	}
 	// a live user is untouched
 	if n := count(`SELECT count(*) FROM dictionary_saved_words WHERE user_id = $1`, other); n != 7 {
 		t.Errorf("a live user has %d words", n)
 	}
-	// after the grace period the row goes
-	c.Config.PurgeGrace = 0
-	c.PurgeDeleted(ctx)
-	if n := count(`SELECT count(*) FROM identity_users WHERE id = $1`, user); n != 0 {
-		t.Error("the row stayed after the grace period")
+}
+
+// A save that slips in after the batches (it passed the live check just before the delete) must not be missed: the user
+// is not marked purged, stays on the list of identity, and the next tick purges the new row too.
+func TestPurgeDeletedLateWriteIsPurgedOnTheNextTick(t *testing.T) {
+	url := os.Getenv("DICTIONARY_TEST_POSTGRES_URL")
+	if url == "" {
+		t.Skip("DICTIONARY_TEST_POSTGRES_URL is not set")
 	}
-	if n := count(`SELECT count(*) FROM identity_users WHERE id = $1`, other); n != 1 {
-		t.Error("a live user was deleted")
+	ctx := context.Background()
+	st, err := store.New(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	user := uuid.NewString()
+	if _, err := pool.Exec(ctx, `INSERT INTO dictionary_saved_words (user_id, grp, word) VALUES ($1, 'en', 'first')`, user); err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Exec(context.Background(), `DELETE FROM dictionary_saved_words WHERE user_id = $1`, user) //nolint:errcheck
+	purger := identityclient.NewFakePurger()
+	purger.Delete(user, time.Now().Add(-time.Minute))
+	c := &Cleaner{Store: st, Log: zap.NewNop(), Purger: purger, Config: Config{PurgeBatch: 10}}
+	c.beforeComplete = func(ctx context.Context, id string) {
+		if _, err := pool.Exec(ctx, `INSERT INTO dictionary_saved_words (user_id, grp, word) VALUES ($1, 'en', 'late')`, id); err != nil {
+			t.Error(err)
+		}
+	}
+	words := func() (n int) {
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM dictionary_saved_words WHERE user_id = $1`, user).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	c.PurgeDeleted(ctx)
+	if purger.Marked("dictionary", user) {
+		t.Fatal("marked purged while a late row was there")
+	}
+	if words() != 1 {
+		t.Fatalf("the late row is missing (%d words)", words())
+	}
+
+	c.beforeComplete = nil
+	c.PurgeDeleted(ctx)
+	if words() != 0 {
+		t.Errorf("%d words left after the second tick", words())
+	}
+	if !purger.Marked("dictionary", user) {
+		t.Error("not marked purged after the second tick")
 	}
 }

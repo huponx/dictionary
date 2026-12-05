@@ -5,8 +5,8 @@ go 1.26.10
 require (
 	github.com/google/uuid v1.6.0
 	github.com/huponx/go-anki-deck v0.1.0
-	github.com/huponx/gocommon v0.12.0
-	github.com/huponx/protogen/go v0.5.3
+	github.com/huponx/gocommon v0.13.0
+	github.com/huponx/protogen/go v0.5.5
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/prometheus/client_golang v1.25.0
 	go.uber.org/zap v1.28.0

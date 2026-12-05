@@ -5,6 +5,7 @@ package cleanup
 import (
 	"context"
 	"errors"
+	"github.com/huponx/gocommon/identityclient"
 	"time"
 
 	"github.com/huponx/dictionary/internal/filestore"
@@ -26,9 +27,7 @@ type Config struct {
 	OrphanSweepEvery time.Duration
 	OrphanFileAge    time.Duration
 
-	// PurgeGrace is how long the row of a purged deleted account stays (see appconfig.PurgeGrace). The rest are the
-	// limits of the purge of one tick (users, rows of a batch, batches of a user, time) and take defaults when 0.
-	PurgeGrace   time.Duration
+	// The limits of the purge of one tick (users, rows of a batch, batches of a user, time) take defaults when 0.
 	PurgeUsers   int
 	PurgeBatch   int
 	PurgeBatches int
@@ -53,6 +52,14 @@ type Cleaner struct {
 	Exports *filestore.Store
 	Config  Config
 	Log     *zap.Logger
+	// Purger is identity as seen by the purge of deleted accounts (nil: the purge does not run).
+	Purger identityclient.Purger
+
+	// purgeAfter is the user the next list of deleted users starts after ("" from the beginning); it moves on so
+	// that users whose purge needs more ticks do not crowd out the others.
+	purgeAfter string
+	// beforeComplete is a seam for tests: it runs after the batches and before the check that nothing is left.
+	beforeComplete func(ctx context.Context, userID string)
 }
 
 // cleanupBatch is the number of rows one DELETE removes.
@@ -158,7 +165,7 @@ func (c *Cleaner) Once(ctx context.Context, reconcileAfter *string, sweep bool) 
 
 // once is Once; force does not wait for the retention: the words that left the list are deleted however recently,
 // and the files need only be forceFileAge old (the unused ones and the orphans). What has its own limit stays: the
-// grace of a deleted account (PurgeGrace), the log of the reviews, and the expiry of the export jobs and deck links.
+// the log of the reviews, and the expiry of the export jobs and deck links.
 func (c *Cleaner) once(ctx context.Context, reconcileAfter *string, sweep, force bool) Result {
 	st, svc, files, audio, cfg, log := c.Store, c.Service, c.Files, c.Audio, c.Config, c.Log
 	var res Result
