@@ -13,6 +13,7 @@ import (
 
 	"github.com/huponx/dictionary/internal/anki"
 	"github.com/huponx/dictionary/internal/appconfig"
+	"github.com/huponx/dictionary/internal/audit"
 	"github.com/huponx/dictionary/internal/catalog"
 	"github.com/huponx/dictionary/internal/filestore"
 	"github.com/huponx/dictionary/internal/identityclient"
@@ -20,6 +21,7 @@ import (
 	"github.com/huponx/dictionary/internal/service"
 	"github.com/huponx/dictionary/internal/settings"
 	"github.com/huponx/dictionary/internal/store"
+	"github.com/huponx/gocommon/auditclient"
 	"github.com/huponx/gocommon/config"
 	"github.com/huponx/gocommon/grpcclient"
 	"github.com/huponx/gocommon/grpcserver"
@@ -93,7 +95,10 @@ func main() {
 		Client: &http.Client{Timeout: cfg.HTTPTimeout}, AllowedHosts: cfg.Hosts(), MaxBytes: cfg.ExportMaxBytesCeiling, Log: log,
 	}
 
+	// Audit: the interceptor is connected to the audit service once the token client exists (below).
+	auditSwitch := &auditclient.Switch{}
 	grpcOpts := []grpcserver.Option{
+		grpcserver.WithAfterAuthUnary(auditclient.Interceptor{Rules: audit.Rules, Emitter: auditSwitch}.Unary()),
 		grpcserver.WithLogger(log),
 		grpcserver.WithMetrics(rpc),
 		grpcserver.WithReflection(cfg.IsLocal()),
@@ -142,6 +147,18 @@ func main() {
 		if err != nil {
 			log.Fatal("token exchange", zap.Error(err))
 		}
+		em, closeAudit, err := auditclient.Connect(ctx, auditclient.ConnectConfig{
+			Addr: cfg.AuditAddr, Audience: cfg.AuditAudience, Insecure: cfg.AuditInsecure, TLS: cfg.ClientTLS(),
+			Tokens: exch, Client: auditclient.Config{Service: "dictionary", Registerer: reg}, Logger: log, Pool: st.Pool(),
+		})
+		if err != nil {
+			log.Fatal("audit client", zap.Error(err))
+		}
+		defer closeAudit()
+		if cfg.AuditAddr == "" {
+			log.Warn("AUDIT_ADDR is not set: the actions of the dictionary API are not recorded in the audit log")
+		}
+		auditSwitch.Set(em)
 		conn, err := grpcclient.Dial(ctx, cfg.IdentityAddr, append(identityTLS(cfg),
 			grpcclient.WithLogger(log), grpcclient.WithMetrics(rpc), grpcclient.WithInsecure(cfg.IdentityInsecure),
 			grpcclient.WithTokenExchange(exch, cfg.IdentityAudience))...)

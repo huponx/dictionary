@@ -12,7 +12,7 @@ import (
 )
 
 // These tests need the schema of db-migration (V15, V20, V21, V22 to V25). Set DICTIONARY_TEST_POSTGRES_URL, for example
-// postgres://postgres:postgres@localhost:5432/app?sslmode=disable (the database of `make up` in db-migration).
+// postgres://postgres:postgres@localhost:5432/app?sslmode=disable (the database of `make db` at the repo root).
 // testQuota is a content quota no test reaches by accident.
 const testQuota int64 = 1 << 30
 
