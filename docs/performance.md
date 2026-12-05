@@ -25,7 +25,7 @@ Counts stop at 10,000 rows (`countCap`); the counts of one category stop at 1,00
 
 ## How to run it again by hand
 
-Needs the containers of `make up` (Postgres `db-migration-postgres-1`) with the schema migrated to V33 (`make -C
+Needs the containers of `make up` (Postgres `t-projects-postgres-1`) with the schema migrated to V33 (`make -C
 db-migration migrate`). From `dictionary/docs/performance`:
 
 ```bash
@@ -38,9 +38,9 @@ PSQL="psql postgres://user:pass@host/db" ./run.sh   # another database instead o
 By hand with a kept seed (the user is `00000000-0000-0000-0000-0000000000aa`):
 
 ```bash
-docker exec -i db-migration-postgres-1 psql -U postgres -d app < explain-list.sql > /tmp/out.txt   # one run, all queries
+docker exec -i t-projects-postgres-1 psql -U postgres -d app < explain-list.sql > /tmp/out.txt   # one run, all queries
 grep -E "^=== |Execution Time|Seq Scan|Hash Join" /tmp/out.txt                                   # titles, times and the bad shapes
-docker exec -i db-migration-postgres-1 psql -U postgres -d app -q < cleanup.sql                    # remove the seed
+docker exec -i t-projects-postgres-1 psql -U postgres -d app -q < cleanup.sql                    # remove the seed
 ```
 
 | File | What it does |

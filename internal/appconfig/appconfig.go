@@ -107,6 +107,8 @@ type Dictionary struct {
 	config.Metrics
 	// GRPCTLS: the certificate dictionary serves gRPC with and the CA it trusts when it dials identity securely.
 	config.GRPCTLS
+	// Audit: where the events of this API are recorded (AUDIT_ADDR; empty switches auditing off).
+	config.Audit
 	Storage
 
 	// gRPC listen address (HOST and PORT are the same variables as in the other services).
