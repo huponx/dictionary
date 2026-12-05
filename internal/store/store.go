@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/huponx/dictionary/internal/cardref"
+	idc "github.com/huponx/gocommon/identityclient"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -27,7 +28,7 @@ var (
 	ErrUnknownImage = errors.New("store: unknown image")
 	// ErrUnknownAudio: a card refers to an audio file that does not exist or belongs to another user.
 	ErrUnknownAudio = errors.New("store: unknown audio")
-	// ErrUnknownUser: the user does not exist (foreign key of dictionary_saved_words).
+	// ErrUnknownUser: the user does not exist or was deleted (asked of identity).
 	ErrUnknownUser = errors.New("store: unknown user")
 )
 
@@ -64,6 +65,29 @@ const (
 // Store wraps the pool.
 type Store struct {
 	pool *pgxpool.Pool
+	// users tells whether a user is live (identity owns the users); nil: nobody is checked (tests of the rest).
+	users idc.Directory
+}
+
+// WithUsers sets how the store checks that a user exists and is not deleted (the identity client, with its cache).
+func (s *Store) WithUsers(d idc.Directory) *Store {
+	s.users = d
+	return s
+}
+
+// requireLive returns ErrUnknownUser when the user does not exist or was deleted (its data is being purged).
+func (s *Store) requireLive(ctx context.Context, userID string) error {
+	if s.users == nil {
+		return nil
+	}
+	u, ok, err := idc.One(ctx, s.users, userID)
+	if err != nil {
+		return err
+	}
+	if !ok || u.Deleted {
+		return ErrUnknownUser
+	}
+	return nil
 }
 
 // New connects and pings.
@@ -95,17 +119,14 @@ func (s *Store) Close() { s.pool.Close() }
 // (ErrNotFound for one that is not the user's); the categories it has stay, so saving a word again never loses
 // them.
 func (s *Store) SaveWord(ctx context.Context, userID string, w SavedWord, max int, defaultQuota int64, categoryIDs []string) (pending int, err error) {
+	// a deleted account saves nothing: its data is being purged (the purge takes the lock below)
+	if err := s.requireLive(ctx, userID); err != nil {
+		return 0, err
+	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		// serialize the saves of one user so two parallel saves cannot both pass the limit
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "dictionary:"+userID); err != nil {
 			return err
-		}
-		// a deleted account saves nothing: its data is being purged (the purge takes the same lock)
-		var live bool
-		if err := tx.QueryRow(ctx, `SELECT deleted_at IS NULL FROM identity_users WHERE id = $1`, userID).Scan(&live); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		} else if err != nil || !live {
-			return ErrUnknownUser
 		}
 		// FOR UPDATE: a parallel delete of the word waits, so the difference below is what the counter gets
 		var old int64
@@ -622,6 +643,9 @@ func recomputeCounters(ctx context.Context, tx pgx.Tx, user string) (was, now Co
 // RecomputeUserCounters recalculates the counters of one user from the rows and returns what they were and what
 // they are. The counter row is created when the user has none; ErrUnknownUser when there is no such user.
 func (s *Store) RecomputeUserCounters(ctx context.Context, userID string) (was, now Counters, err error) {
+	if err := s.requireLive(ctx, userID); err != nil {
+		return Counters{}, Counters{}, err
+	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO dictionary_user_stats (user_id) VALUES ($1) ON CONFLICT DO NOTHING`, userID); err != nil {
 			return err
@@ -748,9 +772,6 @@ func mapErr(err error) error {
 	}
 	if errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == "dictionary_export_jobs_active_idx" {
 		return ErrJobActive
-	}
-	if errors.As(err, &pg) && pg.Code == "23503" { // foreign_key_violation: no such user
-		return ErrUnknownUser
 	}
 	return err
 }

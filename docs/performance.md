@@ -38,9 +38,9 @@ PSQL="psql postgres://user:pass@host/db" ./run.sh   # another database instead o
 By hand with a kept seed (the user is `00000000-0000-0000-0000-0000000000aa`):
 
 ```bash
-docker exec -i t-projects-postgres-1 psql -U postgres -d app < explain-list.sql > /tmp/out.txt   # one run, all queries
+docker exec -i t-projects-postgres-1 psql -U postgres -d dictionary < explain-list.sql > /tmp/out.txt   # one run, all queries
 grep -E "^=== |Execution Time|Seq Scan|Hash Join" /tmp/out.txt                                   # titles, times and the bad shapes
-docker exec -i t-projects-postgres-1 psql -U postgres -d app -q < cleanup.sql                    # remove the seed
+docker exec -i t-projects-postgres-1 psql -U postgres -d dictionary -q < cleanup.sql                    # remove the seed
 ```
 
 | File | What it does |

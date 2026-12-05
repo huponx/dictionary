@@ -61,9 +61,8 @@ type Storage struct {
 	UnusedFileAge    time.Duration `env:"DICTIONARY_UNUSED_FILE_AGE" envDefault:"24h"`
 	OrphanSweepEvery time.Duration `env:"DICTIONARY_ORPHAN_SWEEP_EVERY" envDefault:"24h"`
 	OrphanFileAge    time.Duration `env:"DICTIONARY_ORPHAN_FILE_AGE" envDefault:"1h"`
-	// PurgeGrace is how long the row of a deleted account stays after its data was purged (the purge itself starts
-	// at once); there is no undo, the wait only lets the purge finish safely.
-	PurgeGrace time.Duration `env:"DICTIONARY_PURGE_GRACE" envDefault:"720h"`
+	// The wait between the purge of the data of a deleted account and the delete of its row is identity's
+	// (IDENTITY_PURGE_GRACE); the purge itself starts at once.
 
 	// AudioHosts are the hosts a saved audio URL may point to: the service downloads them when it builds
 	// a deck, so an open list would let a caller make it fetch any address. One entry per line or comma.
@@ -87,7 +86,19 @@ type Worker struct {
 	config.Postgres
 	// METRICS_ADDR serves /metrics for Prometheus (the worker has its own, apart from the API). Empty: no metrics.
 	config.Metrics
+	// GRPCTLS: the CA the worker trusts when it dials identity securely.
+	config.GRPCTLS
 	Storage
+
+	// The purge of deleted accounts asks identity which accounts are deleted and marks the data purged (role
+	// identity_user_purger); the live check of a user (role user_directory) goes to the same service. Without
+	// IdentityAddr the purge does not run. Same variables as Dictionary.
+	IdentityAddr     string `env:"DICTIONARY_IDENTITY_ADDR"`
+	IdentityInsecure bool   `env:"DICTIONARY_IDENTITY_INSECURE" envDefault:"true"`
+	IdentityAudience string `env:"DICTIONARY_IDENTITY_AUDIENCE" envDefault:"identity"`
+	TokenURL         string `env:"DICTIONARY_TOKEN_URL"`
+	ClientID         string `env:"DICTIONARY_CLIENT_ID"`
+	ClientSecret     string `env:"DICTIONARY_CLIENT_SECRET"`
 
 	// HealthAddr is where /healthz and /readyz listen (the probes of Kubernetes).
 	HealthAddr      string        `env:"HEALTH_ADDR" envDefault:":8081"`
@@ -95,7 +106,20 @@ type Worker struct {
 }
 
 // Validate rejects settings that would start the worker unsafely or uselessly.
-func (c Worker) Validate() error { return c.Storage.validate() }
+func (c Worker) Validate() error {
+	if err := c.Storage.validate(); err != nil {
+		return err
+	}
+	if c.IdentityAddr != "" {
+		if strings.TrimSpace(c.IdentityAudience) == "" || strings.TrimSpace(c.ClientID) == "" || strings.TrimSpace(c.ClientSecret) == "" {
+			return fmt.Errorf("DICTIONARY_IDENTITY_ADDR needs DICTIONARY_CLIENT_ID, DICTIONARY_CLIENT_SECRET and DICTIONARY_IDENTITY_AUDIENCE")
+		}
+		if u, err := url.Parse(c.TokenURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			return fmt.Errorf("DICTIONARY_TOKEN_URL must be an http(s) URL, got %q", c.TokenURL)
+		}
+	}
+	return nil
+}
 
 // Dictionary is the configuration of the gRPC server (the API). Every variable has the prefix DICTIONARY_ except
 // the shared blocks of gocommon (HOST, PORT, LOG_*, POSTGRES_*). The export jobs and the cleanup run in
@@ -284,9 +308,6 @@ func (c Storage) validate() error {
 	}
 	if c.OrphanFileAge < 10*time.Minute {
 		return fmt.Errorf("DICTIONARY_ORPHAN_FILE_AGE must be at least 10m (it protects an upload in progress)")
-	}
-	if c.PurgeGrace < 0 {
-		return fmt.Errorf("DICTIONARY_PURGE_GRACE must not be negative")
 	}
 	if len(c.Hosts()) == 0 {
 		return fmt.Errorf("DICTIONARY_AUDIO_HOSTS must list at least one host")
